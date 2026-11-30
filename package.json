@@ -22,14 +22,14 @@
     "site:build": "vite build site"
   },
   "dependencies": {
-    "@vivliostyle/viewer": "^2.46.0",
+    "@vivliostyle/viewer": "^2.47.0",
     "commander": "^15.1.0",
     "jsdom": "^31.0.1",
     "loglevel": "^1.9.2",
     "mime-types": "^3.0.2",
     "mupdf": "^1.28.6",
     "pdf-lib": "^1.17.1",
-    "puppeteer-core": "^25.18.1",
+    "puppeteer-core": "^25.19.0",
     "yargs": "^18.2.0"
   },
   "devDependencies": {
@@ -40,14 +40,14 @@
     "@types/express": "^5.0.6",
     "@types/jsdom": "^30.0.0",
     "@types/mime-types": "^3.0.1",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/serve-static": "^2.2.0",
     "aframe": "^1.8.0",
     "d3": "^7.9.2",
     "echarts": "^6.1.0",
     "eslint": "^10.15.0",
     "globals": "^17.14.0",
-    "marked": "^18.2.1",
+    "marked": "^18.3.0",
     "openseadragon": "^6.1.1",
     "prettier": "^3.10.1",
     "rimraf": "^6.1.4",
@@ -56,9 +56,9 @@
     "three": "^0.187.0",
     "tslib": "^2.9.1",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.73.0",
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1"
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
   },
   "license": "MIT",
   "exports": {
