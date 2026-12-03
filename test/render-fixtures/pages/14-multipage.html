@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture: multi-page progress</title>
+    <style>
+      @page {
+        size: A4;
+        margin: 2cm;
+      }
+      .page {
+        break-after: page;
+        height: 20cm;
+      }
+      .page:last-child {
+        break-after: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page"><h1>Page 1</h1><p id="p1">First page content</p></div>
+    <div class="page"><h1>Page 2</h1><p id="p2">Second page content</p></div>
+    <div class="page"><h1>Page 3</h1><p id="p3">Third page content</p></div>
+    <div class="page"><h1>Page 4</h1><p id="p4">Fourth page content</p></div>
+    <div class="page"><h1>Page 5</h1><p id="p5">Fifth page content</p></div>
+    <div class="page"><h1>Page 6</h1><p id="p6">Sixth page content</p></div>
+  </body>
+</html>

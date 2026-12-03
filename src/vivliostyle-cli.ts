@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { JSDOM } from "jsdom";
 import log, { type LogLevelDesc } from "loglevel";
 import { VIEWER_PAGE_NAME, startStaticServer, type AssetBaseMapping, type SettleGate, type StaticMap } from "./server.js";
-import { buildViewerUrl, renderPdf, type ViewerParams } from "./render/pdf.js";
+import { buildViewerUrl, renderPdf, type PaginationProgress, type ViewerParams } from "./render/pdf.js";
 import { resolveViewerLibDir } from "./render/viewer.js";
 import { loadDefaultIccProfile } from "./render/pdf-postprocess.js";
 import {
@@ -61,6 +61,7 @@ type CliOptions = {
   dumpHtml?: string;
   waitForContent?: string | boolean;
   pixelRatio?: string;
+  progress?: boolean;
   timeout?: string;
   quietMs?: string;
 };
@@ -1581,6 +1582,14 @@ function buildProgram(): Command {
       ].join("\n      ")
     )
     .option(
+      "--progress",
+      [
+        "Report pagination progress while the document renders: percentage,",
+        "page count and the chapter being paginated (Vivliostyle",
+        "paginationprogress events)."
+      ].join("\n      ")
+    )
+    .option(
       "--dump-html <dir>",
       [
         "Write the rewritten input HTML into <dir> and keep it, instead of a",
@@ -1661,6 +1670,8 @@ type RenderParams = {
   waitForSettle: boolean;
   chromeExecutable?: string;
   canvasScale?: number;
+  /** Report pagination progress (from --progress). */
+  progress?: boolean;
   pdfLabel?: PdfLabel;
   iccProfile?: IccProfile;
   /** Run the built-in compliance checks for the label (default: on). */
@@ -1679,6 +1690,14 @@ async function runRender(params: RenderParams): Promise<void> {
     waitForSettle: params.waitForSettle,
     ...(params.chromeExecutable === undefined ? {} : { chromeExecutable: params.chromeExecutable }),
     ...(params.canvasScale === undefined ? {} : { canvasScale: params.canvasScale }),
+    ...(params.progress === true
+      ? {
+          onProgress: (progress: PaginationProgress): void => {
+            const percent = Math.round(progress.fraction * 100);
+            log.info(`[render] pagination: ${percent}% · ${progress.pages} pages · ${progress.href}`);
+          }
+        }
+      : {}),
     ...(params.metaFields.title === undefined ? {} : { title: params.metaFields.title }),
     ...(params.metaFields.author === undefined ? {} : { author: params.metaFields.author }),
     ...(params.metaFields.subject === undefined ? {} : { subject: params.metaFields.subject }),
@@ -2060,6 +2079,7 @@ export async function execute(options: CliOptions, extraArgs: string[] = []): Pr
         waitForSettle: htmlOptions.settle != null,
         chromeExecutable: typeof extraConfig.executableBrowser === "string" ? extraConfig.executableBrowser : undefined,
         canvasScale,
+        ...(options.progress === true ? { progress: true } : {}),
         ...(pdfLabel === undefined ? {} : { pdfLabel }),
         ...(iccProfile === undefined ? {} : { iccProfile }),
         validate: options.validate !== false,

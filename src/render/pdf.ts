@@ -81,6 +81,13 @@ export type RenderPdfRequest = {
   canvasScale?: number;
   /** Pause after the upscale call so charts can repaint (default 500ms). */
   canvasSettleMs?: number;
+  /**
+   * Called with the viewer's `paginationprogress` events while the document is
+   * paginated: `{ fraction, pages, href }` — rendered share (0–1, monotonic),
+   * page count so far and the spine item being paginated. Requires nothing but
+   * a Vivliostyle viewer that exposes `window.coreViewer`.
+   */
+  onProgress?: (progress: PaginationProgress) => void;
   chromeExecutable?: string;
   extraChromeArgs?: string[];
 };
@@ -91,6 +98,58 @@ export type RenderPdfResult = {
   pageCount: number;
   settle: { reason: string; waitedMs: number } | null;
 };
+
+/** Payload of the Vivliostyle viewer's `paginationprogress` event. */
+export type PaginationProgress = {
+  /** Rendered share of the document, 0–1, monotonically increasing. */
+  fraction: number;
+  /** Pages laid out so far. */
+  pages: number;
+  /** Source of the spine item currently being paginated. */
+  href: string;
+};
+
+/**
+ * Forwards `paginationprogress` events from `window.coreViewer` to Node.
+ *
+ * The viewer dispatches the event on its own event target (v2.44.0+); a
+ * puppeteer function binding carries the payloads across the page boundary.
+ * Installed right after `coreViewer` appears — the pagination that the events
+ * report runs between that moment and `readyState === "complete"`.
+ */
+export async function attachPaginationProgress(page: Page, onProgress: (progress: PaginationProgress) => void): Promise<boolean> {
+  try {
+    await page.exposeFunction("__vivProgressReport", (payload: PaginationProgress) => onProgress(payload));
+    await page.evaluate(() => {
+      const viewer = (window as { coreViewer?: { addListener: (type: string, listener: (event: unknown) => void) => void } }).coreViewer;
+      if (viewer === undefined) return;
+      viewer.addListener("paginationprogress", (event: unknown) => {
+        const { fraction, pages, href } = event as PaginationProgress;
+        void (window as { __vivProgressReport?: (payload: PaginationProgress) => void }).__vivProgressReport?.({
+          fraction,
+          pages,
+          href
+        });
+      });
+    });
+    return true;
+  } catch (err) {
+    log.trace("pagination progress unavailable", err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
+
+/** Throttled progress logger: steps of ≥10% fraction plus the final event. */
+export function createProgressLogger(onProgress: (progress: PaginationProgress) => void): (progress: PaginationProgress) => void {
+  let lastReported = 0;
+  return (progress) => {
+    const step = Math.floor(progress.fraction * 10);
+    const isFinal = progress.fraction >= 1;
+    if (!isFinal && step === lastReported) return;
+    lastReported = step;
+    onProgress(progress);
+  };
+}
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 
@@ -541,6 +600,13 @@ export async function renderPdf(request: RenderPdfRequest): Promise<RenderPdfRes
 
     // The viewer's contract: coreViewer exists and has finished typesetting.
     await page.waitForFunction(() => (window as { coreViewer?: unknown }).coreViewer !== undefined);
+
+    // Report pagination progress while the viewer typesets (before "complete").
+    if (request.onProgress !== undefined) {
+      const attached = await attachPaginationProgress(page, createProgressLogger(request.onProgress));
+      if (attached) log.trace("pagination progress listener attached");
+    }
+
     await page.waitForFunction(() => (window as { coreViewer?: { readyState?: string } }).coreViewer?.readyState === "complete", {
       polling: 500
     });

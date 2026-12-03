@@ -179,6 +179,52 @@ function imageSizes(pdf: ReturnType<typeof openPdf>, page: number): { width: num
 }
 
 describe("e2e render (real Chrome)", () => {
+  it("pagination progress reports fraction, pages and href (--progress)", async () => {
+    const output = await renderPages("14-multipage.html", ["--progress"], "-progress");
+    const pdf = openPdf(output);
+    expect(pdf.document.countPages()).toBe(6);
+    pdf.document.destroy();
+
+    // The --progress lines go to log.info, whose methodFactory routes them to
+    // console.log (stdout channel): intercept it around a second render and
+    // assert the event stream the CLI plumbing forwards.
+    const { execute } = await import("../src/vivliostyle-cli.js");
+    const parsed = parseArgs([
+      "node",
+      "vivliostyle-batch-cli",
+      "-i",
+      join(PAGES_DIR, "14-multipage.html"),
+      "-o",
+      join(OUTPUT_DIR, "14-multipage-progress-callback.pdf"),
+      "--log-level",
+      "info",
+      ...renderArgs("14-multipage.html")
+    ]);
+    if (parsed === null) throw new Error("parseArgs returned null");
+    const seen: { fraction: number; pages: number; href: string }[] = [];
+    const originalInfo = console.log;
+    console.log = (...values: unknown[]): void => {
+      const line = String(values[0] ?? "");
+      const match = line.match(/\[render\] pagination: (\d+)% · (\d+) pages · (\S+)/);
+      if (match !== null) seen.push({ fraction: Number(match[1]) / 100, pages: Number(match[2]), href: match[3] });
+    };
+    try {
+      await execute({ ...parsed.options, progress: true }, parsed.extraArgs);
+    } finally {
+      console.log = originalInfo;
+    }
+    // Monotonic fraction, increasing pages, final event at 100%.
+    expect(seen.length).toBeGreaterThan(0);
+    for (let index = 1; index < seen.length; index++) {
+      expect(seen[index].fraction).toBeGreaterThanOrEqual(seen[index - 1].fraction);
+      expect(seen[index].pages).toBeGreaterThanOrEqual(seen[index - 1].pages);
+    }
+    const final = seen[seen.length - 1];
+    expect(final.fraction).toBe(1);
+    expect(final.pages).toBe(6);
+    expect(final.href).toContain("14-multipage");
+  }, 120_000);
+
   it("iframe fixture renders the child document into the PDF", async () => {
     const output = await renderPages("01-iframe.html", []);
     const pdf = openPdf(output);
