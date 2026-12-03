@@ -94,7 +94,7 @@ vivliostyle-cli -i index.html -o output.pdf -- --size A4 --viewer-param pixelRat
 | `--wait-for-content [ms]` --------- | Delay pagination until the page finished its own async work; pages with `<script>` wait automatically (10s default, `0` disables)    |
 | `--quiet-ms <ms>` ----------------- | Quiet period before the layout gate opens (default 400) ---------------------------                                                  |
 | `--pixel-ratio <n>` --------------- | Render at `n` times the output resolution; redraws `__vivResize` pages at `n`× backing pixels                                        |
-| `--progress` --------------------- | Report pagination progress while rendering: percentage, page count and the chapter being paginated --------------------------------- |
+| `--progress` ---------------------  | Report pagination progress while rendering: percentage, page count and the chapter being paginated --------------------------------- |
 | `--timeout <ms>` ------------------ | Give up on a page after `<ms>` (default: 300000) ---------------------------------                                                   |
 | `--format <format>`                 | Output format: `pdf` (default: `pdf`)                                                                                                |
 | `--log-level <level>`               | Log level: `silent`, `info`, `verbose`, or `debug` (default: `info`)                                                                 |
