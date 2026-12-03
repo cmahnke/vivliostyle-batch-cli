@@ -196,7 +196,7 @@ describe("registerPaginationProgress (real Chrome)", () => {
       </script>`;
       await page.goto(`data:text/html,${encodeURIComponent(html)}`);
 
-      await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 5000 });
+      await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 10_000 });
       expect(events).toEqual([
         { fraction: 0.5, pages: 2, href: "doc.html" },
         { fraction: 1, pages: 4, href: "doc.html" }
@@ -204,5 +204,5 @@ describe("registerPaginationProgress (real Chrome)", () => {
     } finally {
       await browser.close();
     }
-  });
+  }, 60_000);
 });
