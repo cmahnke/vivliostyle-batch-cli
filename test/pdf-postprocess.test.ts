@@ -16,7 +16,7 @@ import {
   postProcessPdf,
   shortenLongDestinationNames
 } from "../src/render/pdf-postprocess.js";
-import { validateLabeledPdf } from "../src/render/pdf-validate.js";
+import { describeLabel, validateLabeledPdf } from "../src/render/pdf-validate.js";
 import { runVeraPdf, veraPdfFlavour } from "../src/render/verapdf.js";
 import {
   DEFAULT_LANGUAGE,
@@ -850,5 +850,14 @@ describe("runVeraPdf", () => {
     } finally {
       process.env.PATH = previousPath;
     }
+  });
+});
+
+describe("describeLabel", () => {
+  it("names the labeled standard for logs and error messages", () => {
+    expect(describeLabel({ kind: "pdfa", part: "2", conformance: "b" })).toBe("PDF/A-2b");
+    expect(describeLabel({ kind: "pdfa", part: "4" })).toBe("PDF/A-4");
+    expect(describeLabel({ kind: "pdfx", version: "X-4" })).toBe("PDF/X-4");
+    expect(describeLabel({ kind: "pdfx", version: "X-1a:2003" })).toBe("PDF/X-1a:2003");
   });
 });

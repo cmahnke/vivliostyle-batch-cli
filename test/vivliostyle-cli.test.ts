@@ -1725,3 +1725,171 @@ describe("vivliostyle-cli", () => {
     await expect(runArgs(["--input", inputFile, "--pdfx", "X-5"])).rejects.toThrow(/Invalid --pdfx version/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// URL rewrite helpers (unit)
+// ---------------------------------------------------------------------------
+
+async function domOf(html: string): Promise<{ document: Document; serialize: () => string }> {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM(html);
+  return { document: dom.window.document, serialize: () => dom.serialize() };
+}
+
+describe("siteDirectory", () => {
+  it("returns the directory part without a trailing slash", async () => {
+    const { siteDirectory } = await import("../src/vivliostyle-cli");
+    expect(siteDirectory("/index.html")).toBe("");
+    expect(siteDirectory("/a.html")).toBe("");
+    expect(siteDirectory("/post/tag/article.html")).toBe("/post/tag");
+  });
+});
+
+describe("--progress", () => {
+  it("parses the flag and forwards an onProgress callback to the renderer", async () => {
+    const localDir = mkdtempSync(join(tmpdir(), "viv-progress-test-"));
+    try {
+      const inputFile = join(localDir, "input.html");
+      writeFileSync(inputFile, "<html><body></body></html>", "utf-8");
+
+      const { parseArgs } = await import("../src/vivliostyle-cli");
+      expect(parseArgs(["node", "script", "--input", inputFile])?.options.progress ?? false).toBe(false);
+
+      await runArgs(["--input", inputFile, "--output", join(localDir, "out.pdf"), "--progress"]);
+
+      const request = renderMock.mock.calls[0][0] as { onProgress?: unknown };
+      expect(typeof request.onProgress).toBe("function");
+    } finally {
+      rmSync(localDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("rewriteUrlAttributes", () => {
+  it("rewrites subresource attributes and reports whether anything changed", async () => {
+    const { rewriteUrlAttributes } = await import("../src/vivliostyle-cli");
+    const { document, serialize } = await domOf(`<html><body>
+      <img src="remote.png">
+      <link rel="stylesheet" href="style.css">
+      <video poster="poster.jpg"></video>
+    </body></html>`);
+
+    expect(rewriteUrlAttributes(document, (url) => `mapped/${url}`)).toBe(true);
+    const html = serialize();
+    expect(html).toContain('src="mapped/remote.png"');
+    expect(html).toContain('href="mapped/style.css"');
+    expect(html).toContain('poster="mapped/poster.jpg"');
+    // An identity transform touches nothing:
+    expect(rewriteUrlAttributes(document, (url) => url)).toBe(false);
+  });
+
+  it("drops the attribute when the transform returns null", async () => {
+    const { rewriteUrlAttributes } = await import("../src/vivliostyle-cli");
+    const { document } = await domOf(`<html><body><img src="drop.png"><img src="keep.png"></body></html>`);
+
+    expect(rewriteUrlAttributes(document, (url) => (url === "drop.png" ? null : url))).toBe(true);
+    expect(document.querySelectorAll("img")).toHaveLength(2);
+    expect(document.querySelector('img[src="keep.png"]')).not.toBeNull();
+    expect(document.querySelector('img[src="drop.png"]')).toBeNull();
+  });
+
+  it("filters srcset candidates individually and drops the attribute when all are dropped", async () => {
+    const { rewriteUrlAttributes } = await import("../src/vivliostyle-cli");
+    const { document, serialize } = await domOf(`<html><body>
+      <source srcset="a.png 1x, b.png 2x">
+      <source srcset="c.png 1x">
+    </body></html>`);
+
+    expect(rewriteUrlAttributes(document, (url) => (url === "c.png" ? null : `dir/${url}`))).toBe(true);
+    const html = serialize();
+    expect(html).toContain('srcset="dir/a.png 1x, dir/b.png 2x"');
+    expect(html).not.toContain("c.png");
+    expect(document.querySelectorAll("source[srcset]")).toHaveLength(1);
+  });
+});
+
+describe("collectRemoteReferences", () => {
+  it("collects remote subresource URLs deduplicated and ignores local and data URLs", async () => {
+    const { collectRemoteReferences } = await import("../src/vivliostyle-cli");
+    const { document } = await domOf(`<html><head>
+      <link rel="stylesheet" href="https://cdn.example/site.css">
+      <script src="https://cdn.example/app.js"></script>
+    </head><body>
+      <img src="https://img.example.com/a.png">
+      <img src="https://img.example.com/a.png">
+      <img src="local.png">
+      <img src="data:image/png;base64,AAAA">
+      <iframe src="//img.example.com/embed"></iframe>
+      <source srcset="https://img.example.com/b.png 1x, https://img.example.com/c.png 2x">
+    </body></html>`);
+
+    expect(collectRemoteReferences(document).sort()).toEqual([
+      "//img.example.com/embed",
+      "https://cdn.example/app.js",
+      "https://cdn.example/site.css",
+      "https://img.example.com/a.png",
+      "https://img.example.com/b.png",
+      "https://img.example.com/c.png"
+    ]);
+  });
+});
+
+describe("dropUnavailableReferencesInDom", () => {
+  it("drops only the unavailable URLs and keeps the rest of each srcset", async () => {
+    const { dropUnavailableReferencesInDom } = await import("../src/vivliostyle-cli");
+    const { document, serialize } = await domOf(`<html><body>
+      <img src="https://gone.example/a.png">
+      <img src="https://alive.example/b.png">
+      <source srcset="https://gone.example/c.png 1x, https://alive.example/d.png 2x">
+    </body></html>`);
+
+    const dropped = dropUnavailableReferencesInDom(document, new Set(["https://gone.example/a.png", "https://gone.example/c.png"]));
+    expect(dropped).toEqual(["https://gone.example/a.png", "https://gone.example/c.png"]);
+    const html = serialize();
+    expect(html).not.toContain("gone.example");
+    expect(html).toContain("alive.example");
+    expect(html).toContain('srcset="https://alive.example/d.png 2x"');
+  });
+
+  it("is a no-op for an empty set", async () => {
+    const { dropUnavailableReferencesInDom } = await import("../src/vivliostyle-cli");
+    const { document } = await domOf(`<html><body><img src="https://x.example/a.png"></body></html>`);
+
+    expect(dropUnavailableReferencesInDom(document, new Set())).toEqual([]);
+    expect(document.querySelector("img")).not.toBeNull();
+  });
+});
+
+describe("rewriteAbsoluteUrlsInDom and createAssetBasePathProbe", () => {
+  it("maps asset-base URLs to virtual paths, honoring keepMissing and file existence", async () => {
+    const { rewriteAbsoluteUrlsInDom, createAssetBasePathProbe } = await import("../src/vivliostyle-cli");
+    const { JSDOM } = await import("jsdom");
+    const localBase = mkdtempSync(join(tmpdir(), "viv-asset-base-"));
+    try {
+      mkdirSync(join(localBase, "img"), { recursive: true });
+      writeFileSync(join(localBase, "img", "exists.png"), "png");
+      const assetBases = [{ urlBase: "https://cdn.example.com/", localBase }];
+
+      const dom = new JSDOM(`<html><body>
+        <img src="https://cdn.example.com/img/exists.png">
+        <img src="https://cdn.example.com/img/missing.png">
+      </body></html>`);
+      expect(rewriteAbsoluteUrlsInDom(dom.window.document, assetBases)).toBe(true);
+      const html = dom.serialize();
+      expect(html).toContain('src="/img/exists.png"');
+      // A missing local file still maps: the offline pass decides later.
+      expect(html).toContain('src="/img/missing.png"');
+
+      // keepMissing keeps absolute URLs whose local file does not exist:
+      const kept = new JSDOM(`<html><body><img src="https://cdn.example.com/img/missing.png"></body></html>`);
+      expect(rewriteAbsoluteUrlsInDom(kept.window.document, assetBases, true)).toBe(false);
+      expect(kept.serialize()).toContain('src="https://cdn.example.com/img/missing.png"');
+
+      const probe = createAssetBasePathProbe(assetBases);
+      expect(probe("/img/exists.png")).toBe(true);
+      expect(probe("/img/missing.png")).toBe(false);
+    } finally {
+      rmSync(localBase, { recursive: true, force: true });
+    }
+  });
+});

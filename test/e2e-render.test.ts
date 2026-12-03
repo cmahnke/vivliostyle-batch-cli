@@ -412,10 +412,18 @@ describe("e2e render (real Chrome)", () => {
   it("instagram embedded post renders into the PDF at 2x DPI (diff vs control)", async (ctx) => {
     // The real embed is the suite's other network dependency: skip offline
     // instead of failing hard (a missing Chrome still fails in beforeAll).
+    // A 200 is not enough: Instagram serves login/consent bot-wall
+    // interstitials (html#facebook) with 200 but no embed content, which
+    // renders pixel-identical to the control and would fail the diff below.
+    let probeHtml = "";
     try {
-      await fetch("https://www.instagram.com/p/CmG-hNesauQ/embed/captioned/", { signal: AbortSignal.timeout(5000) });
+      const probe = await fetch("https://www.instagram.com/p/CmG-hNesauQ/embed/captioned/", { signal: AbortSignal.timeout(5000) });
+      probeHtml = await probe.text();
     } catch {
       ctx.skip(true, "instagram embed test needs network — instagram.com unreachable");
+    }
+    if (probeHtml.includes('id="facebook"')) {
+      ctx.skip(true, "instagram embed test needs the real embed — instagram serves a bot-wall interstitial");
     }
     // The blog's own recipe: --fetch-missing (implies --allow-remote, so the
     // unmapped platform.instagram.com / instagram.com URLs survive the
