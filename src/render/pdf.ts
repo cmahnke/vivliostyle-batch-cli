@@ -114,29 +114,47 @@ export type PaginationProgress = {
  *
  * The viewer dispatches the event on its own event target (v2.44.0+); a
  * puppeteer function binding carries the payloads across the page boundary.
- * Installed right after `coreViewer` appears — the pagination that the events
- * report runs between that moment and `readyState === "complete"`.
+ * Both halves are installed BEFORE navigation: `exposeFunction` makes the
+ * binding available from the first document, and the bridge script attaches
+ * the listener the moment `coreViewer` exists. A document can finish
+ * paginating before the Node side would get to react — late attachment loses
+ * every event of short documents (seen as an empty progress stream in CI).
  */
-export async function attachPaginationProgress(page: Page, onProgress: (progress: PaginationProgress) => void): Promise<boolean> {
+export async function registerPaginationProgress(page: Page, onProgress: (progress: PaginationProgress) => void): Promise<boolean> {
   try {
     await page.exposeFunction("__vivProgressReport", (payload: PaginationProgress) => onProgress(payload));
-    await page.evaluate(() => {
-      const viewer = (window as { coreViewer?: { addListener: (type: string, listener: (event: unknown) => void) => void } }).coreViewer;
-      if (viewer === undefined) return;
-      viewer.addListener("paginationprogress", (event: unknown) => {
-        const { fraction, pages, href } = event as PaginationProgress;
-        void (window as { __vivProgressReport?: (payload: PaginationProgress) => void }).__vivProgressReport?.({
-          fraction,
-          pages,
-          href
-        });
-      });
-    });
+    await page.evaluateOnNewDocument(buildProgressBridgeScript());
     return true;
   } catch (err) {
     log.trace("pagination progress unavailable", err instanceof Error ? err.message : String(err));
     return false;
   }
+}
+
+/**
+ * Runs at document start (via `evaluateOnNewDocument`): polls for
+ * `window.coreViewer` and attaches the `paginationprogress` listener as soon
+ * as it exists — well before the Node side could observe it. Idempotent per
+ * document, and inert until the viewer script defines `coreViewer`.
+ */
+export function buildProgressBridgeScript(): string {
+  return `(function(){
+  if (window.__vivProgressBridge) return;
+  window.__vivProgressBridge = true;
+  function report(event) {
+    try {
+      window.__vivProgressReport({ fraction: event.fraction, pages: event.pages, href: event.href });
+    } catch (e) {}
+  }
+  function attach() {
+    var viewer = window.coreViewer;
+    if (!viewer || typeof viewer.addListener !== "function") return;
+    viewer.addListener("paginationprogress", report);
+    clearInterval(timer);
+  }
+  var timer = setInterval(attach, 10);
+  attach();
+})();`;
 }
 
 /** Throttled progress logger: steps of ≥10% fraction plus the final event. */
@@ -574,6 +592,14 @@ export async function renderPdf(request: RenderPdfRequest): Promise<RenderPdfRes
     // their own cross-origin document.
     await page.evaluateOnNewDocument(buildGlPreserveScript());
 
+    // Pagination progress has to be wired before navigation: the bridge
+    // attaches the listener the moment coreViewer exists, so even documents
+    // that paginate instantly report every event.
+    if (request.onProgress !== undefined) {
+      const registered = await registerPaginationProgress(page, createProgressLogger(request.onProgress));
+      if (registered) log.trace("pagination progress bridge registered");
+    }
+
     page.on("pageerror", (err: unknown) => log.warn(`[render] page error: ${err instanceof Error ? err.message : String(err)}`));
     // Viewer and page errors are the usual reason a render produces nothing.
     // Debug/info console messages (fetch traces from the runtime script) are
@@ -600,12 +626,6 @@ export async function renderPdf(request: RenderPdfRequest): Promise<RenderPdfRes
 
     // The viewer's contract: coreViewer exists and has finished typesetting.
     await page.waitForFunction(() => (window as { coreViewer?: unknown }).coreViewer !== undefined);
-
-    // Report pagination progress while the viewer typesets (before "complete").
-    if (request.onProgress !== undefined) {
-      const attached = await attachPaginationProgress(page, createProgressLogger(request.onProgress));
-      if (attached) log.trace("pagination progress listener attached");
-    }
 
     await page.waitForFunction(() => (window as { coreViewer?: { readyState?: string } }).coreViewer?.readyState === "complete", {
       polling: 500
