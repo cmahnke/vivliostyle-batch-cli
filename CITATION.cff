@@ -17,5 +17,5 @@ keywords:
   - print
 license: MIT
 repository-code: "https://github.com/cmahnke/vivliostyle-batch-cli"
-version: "0.3.9"
-date-released: "2026-12-03"
+version: "0.3.10"
+date-released: "2026-12-04"
