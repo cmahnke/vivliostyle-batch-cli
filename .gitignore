@@ -10,3 +10,4 @@ deno.lock
 docs/
 site/public/fixtures/
 /convert-docs-pdf.sh
+.DS_Store

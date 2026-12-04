@@ -61,6 +61,8 @@ type CliOptions = {
   dumpHtml?: string;
   waitForContent?: string | boolean;
   pixelRatio?: string;
+  iframeWarmup?: string;
+  iframeBlankTimeout?: string;
   progress?: boolean;
   timeout?: string;
   quietMs?: string;
@@ -1582,6 +1584,25 @@ function buildProgram(): Command {
       ].join("\n      ")
     )
     .option(
+      "--iframe-warmup <ms>",
+      [
+        "Scroll every iframe that opted into print rasterization",
+        "(window.__vivRasterizeIframes) into the viewport and hold for <ms>",
+        "before capturing. Lazy embeds (Google Maps/Street View) fetch their",
+        "tiles only while they consider themselves visible, so without the",
+        "hold the paginated copy races a blank shell. Default 1500; 0",
+        "disables the sweep."
+      ].join("\n      ")
+    )
+    .option(
+      "--iframe-blank-timeout <ms>",
+      [
+        "Keep re-capturing an opted-in iframe until its screenshot stops",
+        "being a near-uniform blank image, for at most <ms> per iframe",
+        "(default 10000). Works together with --iframe-warmup."
+      ].join("\n      ")
+    )
+    .option(
       "--progress",
       [
         "Report pagination progress while the document renders: percentage,",
@@ -1670,6 +1691,10 @@ type RenderParams = {
   waitForSettle: boolean;
   chromeExecutable?: string;
   canvasScale?: number;
+  /** Scroll rasterization opt-in iframes into view and hold (ms) before capture. */
+  iframeWarmupMs?: number;
+  /** Re-capture blank-looking iframes for at most this long (ms) per iframe. */
+  iframeBlankTimeoutMs?: number;
   /** Report pagination progress (from --progress). */
   progress?: boolean;
   pdfLabel?: PdfLabel;
@@ -1690,6 +1715,8 @@ async function runRender(params: RenderParams): Promise<void> {
     waitForSettle: params.waitForSettle,
     ...(params.chromeExecutable === undefined ? {} : { chromeExecutable: params.chromeExecutable }),
     ...(params.canvasScale === undefined ? {} : { canvasScale: params.canvasScale }),
+    ...(params.iframeWarmupMs === undefined ? {} : { iframeWarmupMs: params.iframeWarmupMs }),
+    ...(params.iframeBlankTimeoutMs === undefined ? {} : { iframeBlankTimeoutMs: params.iframeBlankTimeoutMs }),
     ...(params.progress === true
       ? {
           onProgress: (progress: PaginationProgress): void => {
@@ -2011,6 +2038,24 @@ export async function execute(options: CliOptions, extraArgs: string[] = []): Pr
           return Number.isFinite(ratio) && ratio > 1 ? ratio : undefined;
         })();
 
+  const iframeWarmupMs =
+    options.iframeWarmup === undefined
+      ? undefined
+      : (() => {
+          const value = Number.parseInt(options.iframeWarmup ?? "", 10);
+          if (!Number.isFinite(value) || value < 0) throw new Error(`Invalid --iframe-warmup: "${options.iframeWarmup}"`);
+          return value;
+        })();
+
+  const iframeBlankTimeoutMs =
+    options.iframeBlankTimeout === undefined
+      ? undefined
+      : (() => {
+          const value = Number.parseInt(options.iframeBlankTimeout ?? "", 10);
+          if (!Number.isFinite(value) || value < 0) throw new Error(`Invalid --iframe-blank-timeout: "${options.iframeBlankTimeout}"`);
+          return value;
+        })();
+
   log.info(`Starting Vivliostyle in mode: ${mode}`);
 
   // ── BUILD mode ───────────────────────────────────────────────────────────────
@@ -2079,6 +2124,8 @@ export async function execute(options: CliOptions, extraArgs: string[] = []): Pr
         waitForSettle: htmlOptions.settle != null,
         chromeExecutable: typeof extraConfig.executableBrowser === "string" ? extraConfig.executableBrowser : undefined,
         canvasScale,
+        ...(iframeWarmupMs === undefined ? {} : { iframeWarmupMs }),
+        ...(iframeBlankTimeoutMs === undefined ? {} : { iframeBlankTimeoutMs }),
         ...(options.progress === true ? { progress: true } : {}),
         ...(pdfLabel === undefined ? {} : { pdfLabel }),
         ...(iccProfile === undefined ? {} : { iccProfile }),

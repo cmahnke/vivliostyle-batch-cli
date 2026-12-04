@@ -17,7 +17,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import puppeteer, { type ElementHandle, type Page } from "puppeteer-core";
+import puppeteer, { type ElementHandle, type Frame, type Page } from "puppeteer-core";
 import { PDFDocument } from "pdf-lib";
 import log from "loglevel";
 import { chromeArgs, resolveBrowserExecutable } from "./chrome.js";
@@ -81,6 +81,20 @@ export type RenderPdfRequest = {
   canvasScale?: number;
   /** Pause after the upscale call so charts can repaint (default 500ms). */
   canvasSettleMs?: number;
+  /**
+   * Scroll every opt-in iframe (`window.__vivRasterizeIframes`) into the
+   * viewport and hold for this many milliseconds before capturing, so lazy
+   * embeds (Google Maps/Street View fetch their tiles only while they
+   * consider themselves visible) paint instead of racing a blank shell.
+   * Default 1500; `0` disables the sweep.
+   */
+  iframeWarmupMs?: number;
+  /**
+   * Re-capture an iframe until its screenshot stops being a near-uniform
+   * (blank) image, for at most this many milliseconds per iframe.
+   * Default 10000.
+   */
+  iframeBlankTimeoutMs?: number;
   /**
    * Called with the viewer's `paginationprogress` events while the document is
    * paginated: `{ fraction, pages, href }` — rendered share (0–1, monotonic),
@@ -500,6 +514,52 @@ export function summarizeCapabilities(caps: FrameRenderCapability[]): string {
     .join(" | ");
 }
 
+/** Default per-iframe warm-up hold after scrolling it into the viewport (ms). */
+const DEFAULT_IFRAME_WARMUP_MS = 1500;
+/** Default total budget for re-capturing a blank iframe before fallback (ms). */
+const DEFAULT_IFRAME_BLANK_TIMEOUT_MS = 10000;
+/** Pause between blank-detection re-captures (ms). */
+const IFRAME_RETRY_PAUSE_MS = 750;
+/** A capture whose sampled pixel stddev is below this counts as unpainted. */
+const BLANK_STDDEV_THRESHOLD = 2.0;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Decode a captured PNG inside the frame that owns the iframe and compute
+ * pixel brightness statistics. `data:` URLs keep the canvas readable, so no
+ * native PNG decoding is needed; the stride sampling keeps large captures
+ * cheap (brightness approximated as Rec. 709 luma).
+ */
+async function captureStats(frame: Frame, base64: string): Promise<{ mean: number; stddev: number }> {
+  return frame.evaluate(async (data: string) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d");
+    if (context === null) throw new Error("canvas 2d context unavailable");
+    context.drawImage(image, 0, 0);
+    const { data: pixels } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let count = 0;
+    let sum = 0;
+    let sumSquares = 0;
+    for (let i = 0; i < pixels.length; i += 64) {
+      const luma = 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+      sum += luma;
+      sumSquares += luma * luma;
+      count++;
+    }
+    const mean = sum / count;
+    const stddev = Math.sqrt(Math.max(0, sumSquares / count - mean * mean));
+    return { mean, stddev };
+  }, base64);
+}
+
 /**
  * Opt-in (`window.__vivRasterizeIframes = true` in the page): cross-origin
  * WebGL embeds (google maps / street view) render into a worker-backed canvas
@@ -509,8 +569,29 @@ export function summarizeCapabilities(caps: FrameRenderCapability[]): string {
  * region with a screenshot and swap in an image at the same CSS size before
  * printing. The capture scale follows --pixel-ratio, so the print carries
  * the same extra resolution as HiDPI canvas redraws.
+ *
+ * Before capturing, each iframe is scrolled into the viewport and held
+ * (`iframeWarmupMs`): the paginated layout parks embeds far off-viewport and
+ * Google's pano renderer fetches tiles only while it considers itself
+ * visible, so an un-warmed capture races a blank shell. A capture that still
+ * samples as near-uniform is re-taken until it shows content or
+ * `iframeBlankTimeoutMs` elapses (blank = sampled stddev below threshold —
+ * real map/pano tiles, consent walls and UI chrome all exceed it).
  */
-async function rasterizeIframesForPrint(page: Page, scale: number): Promise<void> {
+async function rasterizeIframesForPrint(
+  page: Page,
+  scale: number,
+  options: { warmupMs?: number; blankTimeoutMs?: number } = {}
+): Promise<void> {
+  const warmupMs = options.warmupMs ?? DEFAULT_IFRAME_WARMUP_MS;
+  const blankTimeoutMs = options.blankTimeoutMs ?? DEFAULT_IFRAME_BLANK_TIMEOUT_MS;
+  // Coordinate spaces: boundingBox() is viewport-relative while the
+  // captureBeyondViewport clip is document-relative — the two only agree at
+  // scroll position 0. Pagination may leave the viewer scrolled elsewhere,
+  // and warm-up scrolls move it again; pin it for the whole pass (the
+  // printed PDF does not depend on the scroll state).
+  const pinScrollTop = (): Promise<void> => page.evaluate(() => window.scrollTo(0, 0)).catch(() => undefined);
+  await pinScrollTop();
   for (const frame of page.frames()) {
     let enabled = false;
     let elements: ElementHandle<Element>[] = [];
@@ -524,27 +605,69 @@ async function rasterizeIframesForPrint(page: Page, scale: number): Promise<void
 
     for (let index = 0; index < elements.length; index++) {
       try {
-        const box = await elements[index].boundingBox();
+        // Scroll the embed into the viewport and hold so its renderer starts
+        // fetching tiles: the paginated layout parks the boxes far off-screen.
+        if (warmupMs > 0) {
+          await elements[index].evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+          await sleep(warmupMs);
+          // Back to the pinned scroll position: the hold let the embed fetch
+          // and paint its tiles; capturing at scroll 0 keeps boundingBox and
+          // clip in one coordinate space (mid-scroll captures alias every
+          // iframe onto the currently visible region).
+          await pinScrollTop();
+        }
+        let box = await elements[index].boundingBox();
         if (box === null || box.width < 2 || box.height < 2) continue;
-        const image = await page.screenshot({
-          clip: { x: box.x, y: box.y, width: box.width, height: box.height, scale },
-          encoding: "base64",
-          captureBeyondViewport: true
-        });
-        await frame.evaluate(
-          (params: { index: number; data: string; width: number; height: number }) => {
-            const original = document.querySelectorAll("iframe")[params.index];
-            if (original === undefined) return;
+        const capture = (b: { x: number; y: number; width: number; height: number }): Promise<string> =>
+          page.screenshot({
+            clip: { x: b.x, y: b.y, width: b.width, height: b.height, scale },
+            encoding: "base64",
+            captureBeyondViewport: true
+          });
+        const deadline = Date.now() + blankTimeoutMs;
+        let image = await capture(box);
+        let stats = await captureStats(frame, image);
+        let attempts = 1;
+        while (stats.stddev < BLANK_STDDEV_THRESHOLD && Date.now() < deadline) {
+          if (warmupMs > 0) {
+            // Re-show the embed: tiles may be discarded once it is scrolled
+            // out of view again.
+            await elements[index].evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+            await sleep(IFRAME_RETRY_PAUSE_MS);
+            await pinScrollTop();
+          } else {
+            await sleep(IFRAME_RETRY_PAUSE_MS);
+          }
+          const reBox = await elements[index].boundingBox();
+          if (reBox !== null) box = reBox;
+          image = await capture(box);
+          stats = await captureStats(frame, image);
+          attempts++;
+        }
+        if (stats.stddev < BLANK_STDDEV_THRESHOLD) {
+          log.warn(`[render] iframe ${index} still blank after ${attempts} capture(s) within ${blankTimeoutMs}ms — using last capture`);
+        } else if (attempts > 1) {
+          log.info(`[render] iframe ${index} painted after ${attempts} captures`);
+        }
+        // Replace via the element handle: looking the iframe up by index in a
+        // fresh querySelectorAll would shift with every earlier replacement
+        // (removing iframe 0 turns original iframe 2 into index 1), so later
+        // captures landed on the wrong elements and some embeds were never
+        // replaced at all.
+        await elements[index].evaluate(
+          (el, params: { data: string; width: number; height: number }) => {
             const img = document.createElement("img");
             img.src = `data:image/png;base64,${params.data}`;
             img.width = Math.round(params.width);
             img.height = Math.round(params.height);
-            original.replaceWith(img);
+            el.replaceWith(img);
           },
-          { index, data: image, width: box.width, height: box.height }
+          { data: image, width: box.width, height: box.height }
         );
         log.info(
-          `[render] rasterized iframe ${index} for print (${Math.round(box.width * scale)}x${Math.round(box.height * scale)} @ ${scale}x)`
+          `[render] rasterized iframe ${index} for print (${Math.round(box.width * scale)}x${Math.round(
+            box.height * scale
+          )} @ ${scale}x, stddev=${stats.stddev.toFixed(1)})`
         );
       } catch (err) {
         log.warn(`[render] iframe rasterization failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -694,7 +817,10 @@ export async function renderPdf(request: RenderPdfRequest): Promise<RenderPdfRes
       log.warn(`[render] pre-print probe failed (continuing): ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    await rasterizeIframesForPrint(page, request.canvasScale ?? 1);
+    await rasterizeIframesForPrint(page, request.canvasScale ?? 1, {
+      warmupMs: request.iframeWarmupMs,
+      blankTimeoutMs: request.iframeBlankTimeoutMs
+    });
 
     const pdf = await page.pdf({
       margin: { top: 0, bottom: 0, left: 0, right: 0 },
