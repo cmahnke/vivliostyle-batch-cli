@@ -398,6 +398,47 @@ describe("vivliostyle-cli", () => {
     expect(result.virtualPath).toBe("/css/foo.css");
   });
 
+  it("mapAbsoluteUrlToLocal decodes percent-encoded paths for the local file lookup", async () => {
+    const { mapAbsoluteUrlToLocal } = await import("../src/vivliostyle-cli");
+
+    // Fixture: a file whose real name contains a space, like Hugo's processed
+    // images derived from "Scaling down.pdf" (iiif-conf-2021-scaling-down).
+    const dir = mkdtempSync(join(tmpdir(), "vivliostyle-asset-"));
+    try {
+      const fileName = "Scaling down.pdf_hu_63d6eaa99167cdf4.webp";
+      mkdirSync(join(dir, "images"), { recursive: true });
+      writeFileSync(join(dir, "images", fileName), "x");
+
+      const result = mapAbsoluteUrlToLocal("https://cdn.example.com/images/Scaling%20down.pdf_hu_63d6eaa99167cdf4.webp", [
+        { urlBase: "https://cdn.example.com/", localBase: dir }
+      ]);
+
+      expect(result.kind).toBe("mapped");
+      if (result.kind !== "mapped") throw new Error("unreachable");
+      // The virtual path keeps the percent-encoded URL form.
+      expect(result.virtualPath).toBe("/images/Scaling%20down.pdf_hu_63d6eaa99167cdf4.webp");
+      // The local path is decoded and points at the real file.
+      expect(result.localPath).toBe(resolve(dir, "images", fileName));
+      expect(existsSync(result.localPath)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("mapAbsoluteUrlToLocal keeps the encoded path when the sequence is malformed", async () => {
+    const { mapAbsoluteUrlToLocal } = await import("../src/vivliostyle-cli");
+
+    // A bare "%" is not a valid escape - decodeURIComponent would throw, so
+    // the encoded form is used as-is instead of failing the mapping.
+    const result = mapAbsoluteUrlToLocal("https://cdn.example.com/images/a%b.jpg", [
+      { urlBase: "https://cdn.example.com/", localBase: "/local/cdn" }
+    ]);
+
+    expect(result.kind).toBe("mapped");
+    if (result.kind !== "mapped") throw new Error("unreachable");
+    expect(result.localPath).toBe(resolve("/local/cdn", "images/a%b.jpg"));
+  });
+
   // ---------------------------------------------------------------------------
   // shouldIgnoreVirtualPath
   // ---------------------------------------------------------------------------

@@ -778,22 +778,34 @@ export function mapAbsoluteUrlToLocal(url: string, assetBases: AssetBaseMapping[
   for (const mapping of assetBases) {
     if (!url.startsWith(mapping.urlBase)) continue;
 
-    let cleanRelative: string;
+    let encodedRelative: string;
     try {
-      cleanRelative = new URL(url).pathname.slice(1);
+      encodedRelative = new URL(url).pathname.slice(1);
     } catch {
       const noQuery = url.slice(mapping.urlBase.length).split("?")[0];
-      cleanRelative = noQuery.split("#")[0];
+      encodedRelative = noQuery.split("#")[0];
     }
 
-    if (!cleanRelative) {
+    if (!encodedRelative) {
       // The URL points to the asset-base root itself
       // (e.g. https://cdn.example.com/ with no sub-path).
       return { kind: "root-only" };
     }
 
-    const virtualPath = posix.resolve("/", cleanRelative);
-    const localPath = resolve(mapping.localBase, cleanRelative);
+    // URL paths keep percent-encoding (%20 for spaces), but the filesystem
+    // lookup needs the decoded form — "Scaling%20down.pdf_hu…webp" must
+    // resolve to the real "Scaling down.pdf_hu…webp". Decode once for the
+    // local side only; the virtual path keeps the encoded URL form the
+    // browser understands. Malformed sequences fall back to the encoded path.
+    let decodedRelative: string;
+    try {
+      decodedRelative = decodeURIComponent(encodedRelative);
+    } catch {
+      decodedRelative = encodedRelative;
+    }
+
+    const virtualPath = posix.resolve("/", encodedRelative);
+    const localPath = resolve(mapping.localBase, decodedRelative);
     return { kind: "mapped", virtualPath, localPath };
   }
   return { kind: "no-match" };
