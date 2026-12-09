@@ -826,7 +826,9 @@ export async function renderPdf(request: RenderPdfRequest): Promise<RenderPdfRes
       margin: { top: 0, bottom: 0, left: 0, right: 0 },
       printBackground: true,
       preferCSSPageSize: true,
-      tagged: true
+      tagged: true,
+      // Chromium generates the PDF outline (bookmarks) from the h1-h6 structure.
+      outline: true
     });
 
     const stamped = await postProcessPdf(pdf, {
