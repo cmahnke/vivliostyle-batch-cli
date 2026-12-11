@@ -21,6 +21,7 @@ import puppeteer, { type ElementHandle, type Frame, type Page } from "puppeteer-
 import { PDFDocument } from "pdf-lib";
 import log from "loglevel";
 import { chromeArgs, resolveBrowserExecutable } from "./chrome.js";
+import { collectSystemFontUsage, formatSystemFontViolations } from "./fonts.js";
 import { postProcessPdf } from "./pdf-postprocess.js";
 import { describeLabel, validateLabeledPdf } from "./pdf-validate.js";
 import { runVeraPdf } from "./verapdf.js";
@@ -66,6 +67,11 @@ export type RenderPdfRequest = {
   validate?: boolean;
   /** Additionally run the verapdf binary against the output. */
   verapdf?: boolean;
+  /**
+   * Verify the printed layout used downloaded webfonts only and fail when
+   * locally installed (system) fonts painted glyphs (from `--no-system-fonts`).
+   */
+  noSystemFonts?: boolean;
   /** ICC profile embedded as the OutputIntent; required whenever a label is set. */
   iccProfile?: Uint8Array;
   iccProfileName?: string;
@@ -815,6 +821,17 @@ export async function renderPdf(request: RenderPdfRequest): Promise<RenderPdfRes
       }
     } catch (err) {
       log.warn(`[render] pre-print probe failed (continuing): ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    // `--no-system-fonts`: the layout is final here — every element the PDF
+    // will contain has been paginated and probed. Elements whose text painted
+    // with locally installed fonts are reported and fail the build before the
+    // print backend runs, so no non-conforming output is written.
+    if (request.noSystemFonts === true) {
+      const findings = await collectSystemFontUsage(page);
+      const violations = formatSystemFontViolations(findings);
+      if (violations !== "") throw new Error(`--no-system-fonts: ${violations}`);
+      log.info("[fonts] no system fonts used — all text rendered with webfonts");
     }
 
     await rasterizeIframesForPrint(page, request.canvasScale ?? 1, {

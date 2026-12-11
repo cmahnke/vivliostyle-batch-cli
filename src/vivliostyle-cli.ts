@@ -46,6 +46,8 @@ type CliOptions = {
   iccProfile?: string;
   /** Commander's negatable form of --no-validate. */
   validate?: boolean;
+  /** Commander's negatable form of --no-system-fonts. */
+  systemFonts?: boolean;
   verapdf?: boolean;
   static: string[];
   scripts: boolean;
@@ -1501,6 +1503,17 @@ function buildProgram(): Command {
       ].join("\n      ")
     )
     .option(
+      "--no-system-fonts",
+      [
+        "Verify the printed layout used downloaded webfonts only and fail the",
+        "build when locally installed (system) fonts painted glyphs: every",
+        "offending element is reported with a short selector, its computed",
+        "font stack, the platform font and glyph counts — catching documents",
+        "that silently fall back to a system font. Also makes the font",
+        "embedding of --pdfa/--pdfx output trivial. PDF output only."
+      ].join("\n      ")
+    )
+    .option(
       "--icc-profile <path>",
       [
         "ICC profile embedded as the PDF output intent, e.g. a print",
@@ -1715,6 +1728,8 @@ type RenderParams = {
   validate: boolean;
   /** Additionally run the verapdf binary against the output. */
   verapdf?: boolean;
+  /** Fail the build when system fonts painted glyphs (from --no-system-fonts). */
+  noSystemFonts?: boolean;
 };
 
 async function runRender(params: RenderParams): Promise<void> {
@@ -1749,7 +1764,8 @@ async function runRender(params: RenderParams): Promise<void> {
     ...(params.pdfLabel === undefined ? {} : { pdfLabel: params.pdfLabel }),
     ...(params.iccProfile === undefined ? {} : { iccProfile: params.iccProfile.bytes, iccProfileName: params.iccProfile.name }),
     validate: params.validate,
-    ...(params.verapdf === undefined ? {} : { verapdf: params.verapdf })
+    ...(params.verapdf === undefined ? {} : { verapdf: params.verapdf }),
+    ...(params.noSystemFonts === undefined ? {} : { noSystemFonts: params.noSystemFonts })
   };
 
   log.trace("renderPdf request", request);
@@ -2142,7 +2158,8 @@ export async function execute(options: CliOptions, extraArgs: string[] = []): Pr
         ...(pdfLabel === undefined ? {} : { pdfLabel }),
         ...(iccProfile === undefined ? {} : { iccProfile }),
         validate: options.validate !== false,
-        ...(options.verapdf === true ? { verapdf: true } : {})
+        ...(options.verapdf === true ? { verapdf: true } : {}),
+        ...(options.systemFonts === false ? { noSystemFonts: true } : {})
       });
     } finally {
       htmlResource.cleanup();

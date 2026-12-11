@@ -20,6 +20,7 @@ import {
   registerPaginationProgress,
   type PaginationProgress
 } from "../src/render/pdf.js";
+import { collectSystemFontUsage } from "../src/render/fonts.js";
 import { resolveBrowserExecutable } from "../src/render/chrome.js";
 
 // ---------------------------------------------------------------------------
@@ -201,6 +202,51 @@ describe("registerPaginationProgress (real Chrome)", () => {
         { fraction: 0.5, pages: 2, href: "doc.html" },
         { fraction: 1, pages: 4, href: "doc.html" }
       ]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// System font detection: real rendering
+// ---------------------------------------------------------------------------
+
+describe("collectSystemFontUsage (real Chrome)", () => {
+  it("reports elements whose text painted with a locally resolved font", async (ctx) => {
+    const executablePath = resolveBrowserExecutable();
+    if (executablePath === null) {
+      ctx.skip(true, "system font detection test needs a Chrome/Chromium binary");
+    }
+    const browser = await puppeteer.launch({ executablePath, headless: true });
+    try {
+      const page = await browser.newPage();
+      // The webfont URL refuses connections, so the glyphs of .fallback paint
+      // with the fallback system font — the exact case --no-system-fonts
+      // catches. The hidden paragraph paints zero glyphs and must not report.
+      const html = `<!doctype html><html><head><style>
+        @font-face { font-family: MissingFont; src: url(https://127.0.0.1:1/none.woff2) format("woff2"); }
+        .fallback { font-family: MissingFont, serif; }
+      </style></head><body class="t">
+        <p class="fallback">fallback text</p>
+        <p class="hidden" style="display:none">hidden text</p>
+      </body></html>`;
+      await page.goto(`data:text/html,${encodeURIComponent(html)}`);
+      // Let the (failing) font load settle before reading rendered fonts.
+      await page.evaluate(() => document.fonts.ready);
+
+      const findings = await collectSystemFontUsage(page);
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0].selector).toBe("body.t > p.fallback");
+      expect(findings[0].text).toBe("fallback text");
+      expect(findings[0].fontFamily).toContain("MissingFont");
+      expect(findings[0].fonts.length).toBeGreaterThan(0);
+      for (const font of findings[0].fonts) {
+        // Locally resolved, not the (unavailable) webfont.
+        expect(font.isCustomFont).toBe(false);
+        expect(font.glyphCount).toBeGreaterThan(0);
+      }
     } finally {
       await browser.close();
     }

@@ -1806,6 +1806,43 @@ describe("--progress", () => {
   });
 });
 
+describe("--no-system-fonts", () => {
+  it("parses the negatable flag and forwards noSystemFonts to the renderer", async () => {
+    const localDir = mkdtempSync(join(tmpdir(), "viv-system-fonts-test-"));
+    try {
+      const inputFile = join(localDir, "input.html");
+      writeFileSync(inputFile, "<html><body></body></html>", "utf-8");
+
+      const { parseArgs } = await import("../src/vivliostyle-cli");
+      // The flag is negatable: absent means system fonts are allowed.
+      expect(parseArgs(["node", "script", "--input", inputFile])?.options.systemFonts ?? true).toBe(true);
+      expect(parseArgs(["node", "script", "--input", inputFile, "--no-system-fonts"])?.options.systemFonts).toBe(false);
+
+      await runArgs(["--input", inputFile, "--output", join(localDir, "out.pdf"), "--no-system-fonts"]);
+
+      const request = renderMock.mock.calls[0][0] as { noSystemFonts?: boolean };
+      expect(request.noSystemFonts).toBe(true);
+    } finally {
+      rmSync(localDir, { recursive: true, force: true });
+    }
+  });
+
+  it("omits noSystemFonts from the renderer request by default", async () => {
+    const localDir = mkdtempSync(join(tmpdir(), "viv-system-fonts-test-"));
+    try {
+      const inputFile = join(localDir, "input.html");
+      writeFileSync(inputFile, "<html><body></body></html>", "utf-8");
+
+      await runArgs(["--input", inputFile, "--output", join(localDir, "out.pdf")]);
+
+      const request = renderMock.mock.calls[0][0] as { noSystemFonts?: boolean };
+      expect(request.noSystemFonts).toBeUndefined();
+    } finally {
+      rmSync(localDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("rewriteUrlAttributes", () => {
   it("rewrites subresource attributes and reports whether anything changed", async () => {
     const { rewriteUrlAttributes } = await import("../src/vivliostyle-cli");
