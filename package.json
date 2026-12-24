@@ -50,7 +50,7 @@
     "marked": "^18.4.2",
     "openseadragon": "^6.1.1",
     "prettier": "^3.10.3",
-    "rimraf": "^6.1.5",
+    "rimraf": "^6.1.6",
     "rollup": "^5.1.0",
     "rollup-plugin-dts": "^6.5.1",
     "three": "^0.187.0",
